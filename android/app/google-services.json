@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "683938075279",
+    "project_id": "qlife-7d49c",
+    "storage_bucket": "qlife-7d49c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:683938075279:android:275798b420655e27ced6fa",
+        "android_client_info": {
+          "package_name": "com.example.developer_dashboard"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDaFJdclbK1Ee6US2rmmSF3lvq0WR_fpFY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:683938075279:android:44ffd1d2aca022feced6fa",
+        "android_client_info": {
+          "package_name": "com.example.qlife"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDaFJdclbK1Ee6US2rmmSF3lvq0WR_fpFY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:683938075279:android:7c9b53bfdd4ec3beced6fa",
+        "android_client_info": {
+          "package_name": "com.qlife.qlife"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDaFJdclbK1Ee6US2rmmSF3lvq0WR_fpFY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
