@@ -18,8 +18,14 @@ class _MedicalProfileEditPageState extends State<MedicalProfileEditPage> {
   final _medicationsController = TextEditingController();
   final _emergencyNameController = TextEditingController();
   final _emergencyPhoneController = TextEditingController();
+  // ── NEW: Other chronic disease text field ──
+  final _otherDiseaseController = TextEditingController();
+  bool _otherDiseaseSelected = false;
+
   bool _isLoading = false;
   bool _isFetching = true;
+
+  static const _knownDiseases = ['Diabetes', 'Hypertension', 'Asthma', 'Heart Disease'];
 
   @override
   void initState() {
@@ -38,10 +44,20 @@ class _MedicalProfileEditPageState extends State<MedicalProfileEditPage> {
           .get();
       if (mounted && doc.exists) {
         final data = doc.data()!;
+        final saved = List<String>.from(data['chronicDiseases'] ?? []);
         setState(() {
           _selectedBloodType = data['bloodType'] ?? '';
           _allergies.addAll(List<String>.from(data['allergies'] ?? []));
-          _chronicDiseases.addAll(List<String>.from(data['chronicDiseases'] ?? []));
+          // Split known vs "other" diseases
+          for (final d in saved) {
+            if (_knownDiseases.contains(d)) {
+              _chronicDiseases.add(d);
+            } else {
+              // Anything not in known list goes to "Other" field
+              _otherDiseaseSelected = true;
+              _otherDiseaseController.text = d;
+            }
+          }
           _medicationsController.text = data['medications'] ?? '';
           _emergencyNameController.text = data['emergencyName'] ?? '';
           _emergencyPhoneController.text = data['emergencyPhone'] ?? '';
@@ -61,6 +77,12 @@ class _MedicalProfileEditPageState extends State<MedicalProfileEditPage> {
 
     setState(() => _isLoading = true);
 
+    // Build final list: known diseases + other if filled
+    final allDiseases = [..._chronicDiseases];
+    if (_otherDiseaseSelected && _otherDiseaseController.text.trim().isNotEmpty) {
+      allDiseases.add(_otherDiseaseController.text.trim());
+    }
+
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       await FirebaseFirestore.instance
@@ -71,7 +93,7 @@ class _MedicalProfileEditPageState extends State<MedicalProfileEditPage> {
           .set({
         'bloodType': _selectedBloodType,
         'allergies': _allergies,
-        'chronicDiseases': _chronicDiseases,
+        'chronicDiseases': allDiseases,
         'medications': _medicationsController.text.trim(),
         'emergencyName': _emergencyNameController.text.trim(),
         'emergencyPhone': _emergencyPhoneController.text.trim(),
@@ -97,6 +119,7 @@ class _MedicalProfileEditPageState extends State<MedicalProfileEditPage> {
     _medicationsController.dispose();
     _emergencyNameController.dispose();
     _emergencyPhoneController.dispose();
+    _otherDiseaseController.dispose();
     super.dispose();
   }
 
@@ -172,23 +195,70 @@ class _MedicalProfileEditPageState extends State<MedicalProfileEditPage> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Column(
-                            children: ['Diabetes', 'Hypertension', 'Asthma', 'Heart Disease'].map((disease) {
-                              return CheckboxListTile(
-                                title: Text(disease, style: const TextStyle(fontSize: 14)),
-                                value: _chronicDiseases.contains(disease),
+                            children: [
+                              // Known diseases
+                              ..._knownDiseases.map((disease) {
+                                return CheckboxListTile(
+                                  title: Text(disease, style: const TextStyle(fontSize: 14)),
+                                  value: _chronicDiseases.contains(disease),
+                                  onChanged: (val) {
+                                    setState(() {
+                                      if (val == true) {
+                                        _chronicDiseases.add(disease);
+                                      } else {
+                                        _chronicDiseases.remove(disease);
+                                      }
+                                    });
+                                  },
+                                  activeColor: AppColors.primaryTeal,
+                                  dense: true,
+                                );
+                              }),
+
+                              // ── Other option ──────────────────────────────
+                              CheckboxListTile(
+                                title: const Text('Other', style: TextStyle(fontSize: 14)),
+                                value: _otherDiseaseSelected,
                                 onChanged: (val) {
                                   setState(() {
-                                    if (val == true) {
-                                      _chronicDiseases.add(disease);
-                                    } else {
-                                      _chronicDiseases.remove(disease);
+                                    _otherDiseaseSelected = val ?? false;
+                                    if (!_otherDiseaseSelected) {
+                                      _otherDiseaseController.clear();
                                     }
                                   });
                                 },
                                 activeColor: AppColors.primaryTeal,
                                 dense: true,
-                              );
-                            }).toList(),
+                              ),
+
+                              // Text field appears only when Other is checked
+                              if (_otherDiseaseSelected)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                                  child: TextField(
+                                    controller: _otherDiseaseController,
+                                    autofocus: true,
+                                    decoration: InputDecoration(
+                                      hintText: 'Describe your condition',
+                                      hintStyle: const TextStyle(fontSize: 13, color: AppColors.textGray),
+                                      filled: true,
+                                      fillColor: Colors.white,
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                        borderSide: BorderSide(color: AppColors.primaryTeal.withOpacity(0.4)),
+                                      ),
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                        borderSide: BorderSide(color: AppColors.primaryTeal.withOpacity(0.3)),
+                                      ),
+                                      focusedBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                        borderSide: const BorderSide(color: AppColors.primaryTeal),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 20),

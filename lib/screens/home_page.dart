@@ -3,6 +3,7 @@
 //  • _HospitalCard now shows live queue count + ML wait badge
 //  • _HospitalListSectionState streams queue counts for all hospitals
 //  • Crowd color badge (green/orange/red) on each card
+//  • FIX: _getLocation now requests fresh position instead of returning stale cache
 
 import 'dart:async';
 import 'dart:math';
@@ -184,15 +185,48 @@ class _HospitalListSectionState extends State<_HospitalListSection> {
   }
   double _toRad(double deg) => deg * pi / 180;
 
+  // ── FIX: Always request fresh position; fall back to cache only on failure ──
   Future<Position?> _getLocation() async {
     try {
       LocationPermission p = await Geolocator.checkPermission();
-      if (p == LocationPermission.denied) { p = await Geolocator.requestPermission(); if (p == LocationPermission.denied) return null; }
-      if (p == LocationPermission.deniedForever) return null;
+      // DEBUG - remove after confirming location works
+      print('🔑 Location permission: $p');
+      if (p == LocationPermission.denied) {
+        p = await Geolocator.requestPermission();
+        print('🔑 After request: $p');
+        if (p == LocationPermission.denied) {
+          print('❌ Permission denied by user');
+          return null;
+        }
+      }
+      if (p == LocationPermission.deniedForever) {
+        print('❌ Permission denied forever');
+        return null;
+      }
+
+      // Check if location service is enabled
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      print('📡 Location service enabled: $serviceEnabled');
+      if (!serviceEnabled) return null;
+
+      // Request a fresh position directly — avoids stale emulator cache
+      print('⏳ Requesting getCurrentPosition...');
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.low,
+      ).timeout(
+        const Duration(seconds: 8),
+        onTimeout: () => throw Exception('timeout'),
+      );
+      print('✅ Got position: \${pos.latitude}, \${pos.longitude}');
+      return pos;
+    } catch (e) {
+      // DEBUG - remove after confirming location works
+      print('❌ Location error: \$e');
+      // Only fall back to last known position if fresh request fails
       final last = await Geolocator.getLastKnownPosition();
-      if (last != null) return last;
-      return await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.low).timeout(const Duration(seconds: 8), onTimeout: () => throw Exception('timeout'));
-    } catch (_) { return null; }
+      print('🔄 Last known: \${last?.latitude}, \${last?.longitude}');
+      return last;
+    }
   }
 
   // ── Subscribe to queue stream for a hospital ──────────────────────────────
@@ -234,6 +268,11 @@ class _HospitalListSectionState extends State<_HospitalListSection> {
         double? distanceKm;
         if (position != null && lat != 0.0 && lon != 0.0) {
           distanceKm = _calcDistance(position.latitude, position.longitude, lat, lon);
+          // DEBUG - remove after confirming distance works
+          print('🏥 $name → ${distanceKm.toStringAsFixed(2)} km (lat=$lat, lon=$lon)');
+        } else {
+          // DEBUG - remove after confirming distance works
+          print('⚠️ Skipping distance for $name — position=$position, lat=$lat, lon=$lon');
         }
         final initial = name.split(' ').where((w) => w.isNotEmpty).take(3).map((w) => w[0].toUpperCase()).join();
         list.add({'id': doc.id, 'name': name, 'initial': initial, 'city': city, 'imageUrl': imageUrl,
@@ -257,6 +296,8 @@ class _HospitalListSectionState extends State<_HospitalListSection> {
 
   Future<void> _initLocationAndHospitals() async {
     final position = await _getLocation();
+    // DEBUG - remove after confirming location works
+    print('📍 Position: ${position?.latitude}, ${position?.longitude}');
     if (mounted) setState(() => _userPosition = position);
     await _fetchAndSort(position);
     _locationTimer = Timer.periodic(const Duration(minutes: 1), (_) async {

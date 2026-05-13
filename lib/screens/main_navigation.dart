@@ -3,8 +3,8 @@ import '../constants/app_colors.dart';
 import 'home_page.dart';
 import 'my_tickets_page.dart';
 import 'history_page.dart';
-import 'chat/chat_page.dart';
-import 'profile_page.dart';
+import 'chat_page.dart';
+import 'profile/profile_page.dart';
 
 class MainNavigation extends StatefulWidget {
   final int initialTab;

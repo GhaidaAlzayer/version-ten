@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'main_navigation.dart';
 
 class HistoryItem {
-  final int id;
+  final String id;
   final String hospital;
   final String hospitalShort;
   final String date;
@@ -14,6 +16,7 @@ class HistoryItem {
   final int queueNumber;
   final String waitTime;
   final String reason;
+  final String ticketNumber;
 
   HistoryItem({
     required this.id,
@@ -28,81 +31,89 @@ class HistoryItem {
     required this.queueNumber,
     required this.waitTime,
     required this.reason,
+    required this.ticketNumber,
   });
-}
 
-final List<HistoryItem> historyItems = [
-  HistoryItem(
-    id: 1,
-    hospital: 'King Fahd University Hospital',
-    hospitalShort: 'KFU',
-    date: 'Dec 14, 2024',
-    time: '2:30 PM',
-    status: 'completed',
-    statusColor: Color(0xFF27AE60),
-    statusBg: Color(0xFFDCFCE7),
-    statusText: 'Completed',
-    queueNumber: 7,
-    waitTime: '22 mins',
-    reason: 'Fever & Headache',
-  ),
-  HistoryItem(
-    id: 2,
-    hospital: 'Dr. Sulaiman Al Habib',
-    hospitalShort: 'SAH',
-    date: 'Dec 10, 2024',
-    time: '10:15 AM',
-    status: 'completed',
-    statusColor: Color(0xFF27AE60),
-    statusBg: Color(0xFFDCFCE7),
-    statusText: 'Completed',
-    queueNumber: 3,
-    waitTime: '15 mins',
-    reason: 'Regular Checkup',
-  ),
-  HistoryItem(
-    id: 3,
-    hospital: 'Almana General Hospital',
-    hospitalShort: 'AGH',
-    date: 'Dec 5, 2024',
-    time: '6:45 PM',
-    status: 'cancelled',
-    statusColor: Color(0xFFEB5757),
-    statusBg: Color(0xFFFEE2E2),
-    statusText: 'Cancelled',
-    queueNumber: 12,
-    waitTime: 'N/A',
-    reason: 'Chest Pain',
-  ),
-  HistoryItem(
-    id: 4,
-    hospital: 'King Fahd University Hospital',
-    hospitalShort: 'KFU',
-    date: 'Nov 28, 2024',
-    time: '4:20 PM',
-    status: 'completed',
-    statusColor: Color(0xFF27AE60),
-    statusBg: Color(0xFFDCFCE7),
-    statusText: 'Completed',
-    queueNumber: 5,
-    waitTime: '18 mins',
-    reason: 'Minor Injury',
-  ),
-  HistoryItem(
-    id: 5,
-    hospital: 'Dr. Sulaiman Al Habib',
-    hospitalShort: 'SAH',
-    date: 'Nov 22, 2024',
-    time: '11:30 AM',
-    status: 'no-show',
-    statusColor: Color(0xFFF2994A),
-    statusBg: Color(0xFFFEF3C7),
-    statusText: 'No Show',
-    queueNumber: 8,
-    waitTime: 'N/A',
-    reason: 'Abdominal Pain',
-  ),
-];
+  factory HistoryItem.fromFirestore(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>;
+
+    final createdAt = (data['createdAt'] as Timestamp?)?.toDate();
+    final date = createdAt != null
+        ? '${_monthName(createdAt.month)} ${createdAt.day}, ${createdAt.year}'
+        : 'N/A';
+    final time = createdAt != null ? _formatTime(createdAt) : 'N/A';
+
+    final status = data['status'] ?? 'unknown';
+    Color statusColor;
+    Color statusBg;
+    String statusText;
+
+    switch (status) {
+      case 'completed':
+        statusColor = Color(0xFF27AE60);
+        statusBg = Color(0xFFDCFCE7);
+        statusText = 'Completed';
+        break;
+      case 'cancelled':
+        statusColor = Color(0xFFEB5757);
+        statusBg = Color(0xFFFEE2E2);
+        statusText = 'Cancelled';
+        break;
+      default:
+        statusColor = Color(0xFFF2994A);
+        statusBg = Color(0xFFFEF3C7);
+        statusText = 'No Show';
+    }
+
+    final waitMins = data['estimatedWaitMins'];
+    final waitTime = (status == 'completed' && waitMins != null)
+        ? '$waitMins mins'
+        : 'N/A';
+
+    final symptoms = data['symptoms'] ?? '';
+    final severity = data['severity'] ?? '';
+    final reason = symptoms.toString().isNotEmpty
+        ? symptoms
+        : severity.toString().isNotEmpty
+            ? severity
+            : 'N/A';
+
+    return HistoryItem(
+      id: doc.id,
+      hospital: data['hospitalName'] ?? 'Unknown Hospital',
+      hospitalShort: data['hospitalShortName'] ?? '??',
+      date: date,
+      time: time,
+      status: status,
+      statusColor: statusColor,
+      statusBg: statusBg,
+      statusText: statusText,
+      queueNumber: data['queuePosition'] ?? 0,
+      waitTime: waitTime,
+      reason: reason,
+      ticketNumber: data['ticketNumber'] ?? '',
+    );
+  }
+
+  static String _monthName(int month) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    return months[month - 1];
+  }
+
+  static String _formatTime(DateTime dt) {
+    final hour = dt.hour > 12
+        ? dt.hour - 12
+        : dt.hour == 0
+            ? 12
+            : dt.hour;
+    final min = dt.minute.toString().padLeft(2, '0');
+    final period = dt.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$min $period';
+  }
+}
 
 class HistoryPage extends StatefulWidget {
   const HistoryPage({super.key});
@@ -114,11 +125,33 @@ class HistoryPage extends StatefulWidget {
 class _HistoryPageState extends State<HistoryPage> {
   String _selectedFilter = 'All';
 
-  List<HistoryItem> get filteredItems {
-    if (_selectedFilter == 'All') return historyItems;
-    if (_selectedFilter == 'Completed') return historyItems.where((item) => item.status == 'completed').toList();
-    if (_selectedFilter == 'Cancelled') return historyItems.where((item) => item.status == 'cancelled' || item.status == 'no-show').toList();
-    return historyItems;
+  Stream<List<HistoryItem>> _historyStream() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+
+    if (uid == null) return Stream.value([]);
+
+    return FirebaseFirestore.instance
+        .collection('queue')
+        .where('userId', isEqualTo: uid)
+        .snapshots()
+        .map((snapshot) {
+      final items = snapshot.docs
+          .map((doc) => HistoryItem.fromFirestore(doc))
+          .toList();
+      items.sort((a, b) => b.date.compareTo(a.date));
+      return items;
+    });
+  }
+
+  List<HistoryItem> _applyFilter(List<HistoryItem> items) {
+    if (_selectedFilter == 'Completed') {
+      return items.where((i) => i.status == 'completed').toList();
+    } else if (_selectedFilter == 'Cancelled') {
+      return items
+          .where((i) => i.status == 'cancelled' || i.status == 'no-show')
+          .toList();
+    }
+    return items;
   }
 
   @override
@@ -126,207 +159,277 @@ class _HistoryPageState extends State<HistoryPage> {
     return Scaffold(
       backgroundColor: Color(0xFFF5F5F5),
       body: SafeArea(
-        child: Column(
-          children: [
-            // Header
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [Color(0xFF045167), Color(0xFF056782)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.only(
-                  bottomLeft: Radius.circular(24),
-                  bottomRight: Radius.circular(24),
-                ),
-              ),
-              padding: EdgeInsets.all(24),
-              child: Column(
-                children: [
-                  // Title Row - الباك بوتن دايمًا موجود ويرجع للهوم
-                  Row(
+        child: StreamBuilder<List<HistoryItem>>(
+          stream: _historyStream(),
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Center(
+                child: Text('Error: ${snapshot.error}',
+                    style: TextStyle(color: Colors.red)),
+              );
+            }
+
+            final allItems = snapshot.data ?? [];
+            final filteredItems = _applyFilter(allItems);
+
+            final totalVisits = allItems.length;
+            final completedCount =
+                allItems.where((i) => i.status == 'completed').length;
+            final cancelledCount =
+                allItems.where((i) => i.status != 'completed').length;
+
+            return Column(
+              children: [
+                // Header
+                Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [Color(0xFF045167), Color(0xFF056782)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.only(
+                      bottomLeft: Radius.circular(24),
+                      bottomRight: Radius.circular(24),
+                    ),
+                  ),
+                  padding: EdgeInsets.all(24),
+                  child: Column(
                     children: [
-                      GestureDetector(
-                        onTap: () => MainNavigationState.of(context)?.goToTab(0),
-                        child: Container(
-                          padding: EdgeInsets.all(8),
-                          margin: EdgeInsets.only(right: 16),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(50),
+                      Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () =>
+                                MainNavigationState.of(context)?.goToTab(0),
+                            child: Container(
+                              padding: EdgeInsets.all(8),
+                              margin: EdgeInsets.only(right: 16),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.2),
+                                borderRadius: BorderRadius.circular(50),
+                              ),
+                              child: Icon(Icons.arrow_back,
+                                  size: 24, color: Colors.white),
+                            ),
                           ),
-                          child: Icon(Icons.arrow_back, size: 24, color: Colors.white),
-                        ),
+                          Text('Queue History',
+                              style: TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white)),
+                        ],
                       ),
-                      Text(
-                        'Queue History',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
+                      SizedBox(height: 16),
+                      Container(
+                        padding: EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            _buildStat('Total Visits', '$totalVisits',
+                                Colors.white),
+                            _buildStat('Completed', '$completedCount',
+                                Color(0xFF27AE60)),
+                            _buildStat('Cancelled', '$cancelledCount',
+                                Color(0xFFEB5757)),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  SizedBox(height: 16),
-                  // Stats
-                  Container(
-                    padding: EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        Column(
-                          children: [
-                            Text('Total Visits', style: TextStyle(fontSize: 12, color: Colors.white.withOpacity(0.8))),
-                            SizedBox(height: 4),
-                            Text('5', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: Colors.white)),
-                          ],
-                        ),
-                        Column(
-                          children: [
-                            Text('Completed', style: TextStyle(fontSize: 12, color: Colors.white.withOpacity(0.8))),
-                            SizedBox(height: 4),
-                            Text('3', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: Color(0xFF27AE60))),
-                          ],
-                        ),
-                        Column(
-                          children: [
-                            Text('Cancelled', style: TextStyle(fontSize: 12, color: Colors.white.withOpacity(0.8))),
-                            SizedBox(height: 4),
-                            Text('2', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: Color(0xFFEB5757))),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // Filter Tabs
-            Padding(
-              padding: EdgeInsets.all(24),
-              child: Container(
-                padding: EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 8, offset: Offset(0, 2))],
                 ),
-                child: Row(
-                  children: [
-                    Expanded(child: _buildFilterTab('All')),
-                    Expanded(child: _buildFilterTab('Completed')),
-                    Expanded(child: _buildFilterTab('Cancelled')),
-                  ],
-                ),
-              ),
-            ),
-            // History List
-            Expanded(
-              child: ListView.builder(
-                padding: EdgeInsets.symmetric(horizontal: 24),
-                itemCount: filteredItems.length,
-                itemBuilder: (context, index) {
-                  final item = filteredItems[index];
-                  return Container(
-                    margin: EdgeInsets.only(bottom: 16),
+
+                // Filter Tabs
+                Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Container(
+                    padding: EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(16),
-                      boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 8, offset: Offset(0, 2))],
+                      boxShadow: [
+                        BoxShadow(
+                            color: Colors.black.withOpacity(0.08),
+                            blurRadius: 8,
+                            offset: Offset(0, 2))
+                      ],
                     ),
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Column(
-                        children: [
-                          // Hospital Header
-                          Row(
-                            children: [
-                              Container(
-                                width: 48,
-                                height: 48,
-                                decoration: BoxDecoration(
-                                  color: Color(0xFFF3F4F6),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Center(
-                                  child: Text(item.hospitalShort, style: TextStyle(fontSize: 14, color: Color(0xFF9CA3AF))),
-                                ),
+                    child: Row(
+                      children: [
+                        Expanded(child: _buildFilterTab('All')),
+                        Expanded(child: _buildFilterTab('Completed')),
+                        Expanded(child: _buildFilterTab('Cancelled')),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // List
+                Expanded(
+                  child: snapshot.connectionState == ConnectionState.waiting
+                      ? Center(
+                          child: CircularProgressIndicator(
+                              color: Color(0xFF045167)))
+                      : filteredItems.isEmpty
+                          ? Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.history,
+                                      size: 64, color: Color(0xFFD1D5DB)),
+                                  SizedBox(height: 16),
+                                  Text('No history found',
+                                      style: TextStyle(
+                                          color: Color(0xFF6B7280),
+                                          fontSize: 16)),
+                                ],
                               ),
-                              SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(item.hospital, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Color(0xFF045167))),
-                                    SizedBox(height: 4),
-                                    Row(
-                                      children: [
-                                        Icon(Icons.calendar_today, size: 12, color: Color(0xFF6B7280)),
-                                        SizedBox(width: 4),
-                                        Text('${item.date} • ${item.time}', style: TextStyle(fontSize: 12, color: Color(0xFF6B7280))),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (item.status == 'completed')
-                                Icon(Icons.check_circle, size: 24, color: Color(0xFF27AE60))
-                              else if (item.status == 'cancelled')
-                                Icon(Icons.cancel, size: 24, color: Color(0xFFEB5757))
-                              else
-                                Icon(Icons.warning, size: 24, color: Color(0xFFF2994A)),
-                            ],
-                          ),
-                          Divider(height: 32, color: Color(0xFFE5E7EB)),
-                          _buildDetailRow('Reason for Visit', item.reason),
-                          SizedBox(height: 12),
-                          _buildDetailRow('Queue Number', '#${item.queueNumber}'),
-                          SizedBox(height: 12),
-                          _buildDetailRow('Wait Time', item.waitTime),
-                          SizedBox(height: 12),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text('Status', style: TextStyle(fontSize: 14, color: Color(0xFF6B7280))),
-                              Container(
-                                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: item.statusBg,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: Text(item.statusText, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: item.statusColor)),
-                              ),
-                            ],
-                          ),
-                          if (item.status == 'completed')
-                            Container(
-                              margin: EdgeInsets.only(top: 16),
-                              width: double.infinity,
-                              child: ElevatedButton(
-                                onPressed: () {},
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Color(0xFF0A96A0).withOpacity(0.1),
-                                  foregroundColor: Color(0xFF0A96A0),
-                                  elevation: 0,
-                                  padding: EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                ),
-                                child: Text('View Details', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                              ),
+                            )
+                          : ListView.builder(
+                              padding: EdgeInsets.symmetric(horizontal: 24),
+                              itemCount: filteredItems.length,
+                              itemBuilder: (context, index) {
+                                return _buildHistoryCard(filteredItems[index]);
+                              },
                             ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStat(String label, String value, Color valueColor) {
+    return Column(
+      children: [
+        Text(label,
+            style: TextStyle(
+                fontSize: 12, color: Colors.white.withOpacity(0.8))),
+        SizedBox(height: 4),
+        Text(value,
+            style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.w700,
+                color: valueColor)),
+      ],
+    );
+  }
+
+  Widget _buildHistoryCard(HistoryItem item) {
+    return Container(
+      margin: EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.08),
+              blurRadius: 8,
+              offset: Offset(0, 2))
+        ],
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                      color: Color(0xFFF3F4F6), shape: BoxShape.circle),
+                  child: Center(
+                    child: Text(item.hospitalShort,
+                        style: TextStyle(
+                            fontSize: 14, color: Color(0xFF9CA3AF))),
+                  ),
+                ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(item.hospital,
+                          style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF045167))),
+                      SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.calendar_today,
+                              size: 12, color: Color(0xFF6B7280)),
+                          SizedBox(width: 4),
+                          Text('${item.date} • ${item.time}',
+                              style: TextStyle(
+                                  fontSize: 12, color: Color(0xFF6B7280))),
                         ],
                       ),
-                    ),
-                  );
-                },
-              ),
+                    ],
+                  ),
+                ),
+                if (item.status == 'completed')
+                  Icon(Icons.check_circle, size: 24, color: Color(0xFF27AE60))
+                else if (item.status == 'cancelled')
+                  Icon(Icons.cancel, size: 24, color: Color(0xFFEB5757))
+                else
+                  Icon(Icons.warning, size: 24, color: Color(0xFFF2994A)),
+              ],
             ),
+            Divider(height: 32, color: Color(0xFFE5E7EB)),
+            _buildDetailRow('Reason for Visit', item.reason),
+            SizedBox(height: 12),
+            _buildDetailRow('Queue Number', '#${item.queueNumber}'),
+            SizedBox(height: 12),
+            _buildDetailRow('Ticket', item.ticketNumber),
+            SizedBox(height: 12),
+            _buildDetailRow('Wait Time', item.waitTime),
+            SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Status',
+                    style: TextStyle(fontSize: 14, color: Color(0xFF6B7280))),
+                Container(
+                  padding:
+                      EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: item.statusBg,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(item.statusText,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: item.statusColor)),
+                ),
+              ],
+            ),
+            if (item.status == 'completed')
+              Container(
+                margin: EdgeInsets.only(top: 16),
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {},
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Color(0xFF0A96A0).withOpacity(0.1),
+                    foregroundColor: Color(0xFF0A96A0),
+                    elevation: 0,
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: Text('View Details',
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w600)),
+                ),
+              ),
           ],
         ),
       ),
@@ -344,14 +447,13 @@ class _HistoryPageState extends State<HistoryPage> {
           borderRadius: BorderRadius.circular(12),
         ),
         child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-              color: isSelected ? Colors.white : Color(0xFF6B7280),
-            ),
-          ),
+          child: Text(label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight:
+                    isSelected ? FontWeight.w600 : FontWeight.w400,
+                color: isSelected ? Colors.white : Color(0xFF6B7280),
+              )),
         ),
       ),
     );
@@ -361,8 +463,13 @@ class _HistoryPageState extends State<HistoryPage> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: TextStyle(fontSize: 14, color: Color(0xFF6B7280))),
-        Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF045167))),
+        Text(label,
+            style: TextStyle(fontSize: 14, color: Color(0xFF6B7280))),
+        Text(value,
+            style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF045167))),
       ],
     );
   }

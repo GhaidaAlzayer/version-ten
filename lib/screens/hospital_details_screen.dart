@@ -1,8 +1,7 @@
 // lib/screens/hospital_details_screen.dart
 // Fix: ML prediction now uses the AVERAGE pain score from active queue docs
 // instead of always defaulting to painScore=5.
-// This makes the prediction change realistically as real patients with
-// different pain levels book.
+// Fix: _openMaps now uses Google Maps Directions URL (works correctly)
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -31,14 +30,26 @@ class HospitalDetailsScreen extends StatelessWidget {
     this.phone     = '',
   });
 
+  // ── FIX: Use Directions API URL with destination coordinates ─────────────
+  // Old URL used query_place_id incorrectly with /search — that's why it broke.
+  // New URL uses /dir with destination lat,lng — opens turn-by-turn directly.
   Future<void> _openMaps() async {
     final Uri uri;
     if (latitude != 0.0 && longitude != 0.0) {
-      uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$latitude,$longitude&query_place_id=$hospitalName');
+      uri = Uri.parse(
+        'https://www.google.com/maps/dir/?api=1'
+        '&destination=$latitude,$longitude'
+        '&destination_place_id=${Uri.encodeComponent(hospitalName)}',
+      );
     } else {
-      uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(hospitalName)}');
+      uri = Uri.parse(
+        'https://www.google.com/maps/search/?api=1'
+        '&query=${Uri.encodeComponent(hospitalName)}',
+      );
     }
-    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
   }
 
   Future<void> _callPhone(String number) async {
@@ -48,8 +59,6 @@ class HospitalDetailsScreen extends StatelessWidget {
   }
 
   // ── Compute average pain score from active queue docs ─────────────────────
-  // This makes the ML prediction realistic: a busy queue with high-pain
-  // patients will show a longer wait than an empty/low-pain queue.
   static int _avgPainScore(List<QueryDocumentSnapshot> docs) {
     if (docs.isEmpty) return 5;
     int total = 0;
@@ -132,9 +141,6 @@ class HospitalDetailsScreen extends StatelessWidget {
                 final crowdLabel  = count == 0 ? 'Empty' : count <= 3 ? 'Low' : count <= 8 ? 'Moderate' : 'Busy';
                 final crowdDetail = count == 0 ? 'No one waiting' : '$crowdLabel ($count patients)';
 
-                // ── Use real avg pain score from queue docs ────────────────
-                // Key includes both count AND avg pain score so ML re-runs
-                // when either changes (new patient with different pain level)
                 final avgPain = _avgPainScore(docs);
 
                 return FutureBuilder<MlWaitResult?>(
@@ -142,7 +148,7 @@ class HospitalDetailsScreen extends StatelessWidget {
                   future: MlWaitService.predict(
                     hospitalId:  hospitalId,
                     queueLength: count,
-                    painScore:   avgPain,   // ← FIX: real pain, not default 5
+                    painScore:   avgPain,
                   ),
                   builder: (context, mlSnap) {
                     final ml        = mlSnap.data;
