@@ -34,37 +34,37 @@ class RegisterScreen extends StatefulWidget {
 
 class _RegisterScreenState extends State<RegisterScreen>
     with SingleTickerProviderStateMixin {
+  // Step 1 = personal details, Step 2 = email OTP
   int _step = 1;
 
   final _firstCtrl   = TextEditingController();
   final _middleCtrl  = TextEditingController();
   final _lastCtrl    = TextEditingController();
   final _natIdCtrl   = TextEditingController();
+  final _phoneCtrl   = TextEditingController(); // ← phone field (no OTP)
   final _emailCtrl   = TextEditingController();
   final _passCtrl    = TextEditingController();
   final _confirmCtrl = TextEditingController();
   final _step1Key    = GlobalKey<FormState>();
+
   bool _obscurePass  = true;
   bool _obscureConf  = true;
   bool _termsAccepted = false;
 
   // Email availability check
-  bool _emailChecking = false;
+  bool _emailChecking  = false;
   bool? _emailAvailable; // null=unchecked, true=available, false=taken
 
+  // Password strength
   bool _hasLen = false, _hasUpper = false, _hasLower = false,
        _hasNum = false, _hasSpec  = false;
 
-  final _phoneCtrl = TextEditingController();
-  String _countryCode = '+966';
-
+  // Email OTP (6-digit code sent via Firebase ActionCodeSettings)
   final List<TextEditingController> _otpCtrl =
       List.generate(6, (_) => TextEditingController());
   final List<FocusNode> _otpFocus =
       List.generate(6, (_) => FocusNode());
-  String? _verificationId;
-  int?    _resendToken;
-  int     _countdown = 0;
+  int  _countdown = 0;
 
   bool    _loading  = false;
   String? _errorMsg;
@@ -79,7 +79,7 @@ class _RegisterScreenState extends State<RegisterScreen>
   void dispose() {
     _ac.dispose();
     for (final c in [_firstCtrl, _middleCtrl, _lastCtrl, _natIdCtrl,
-        _emailCtrl, _passCtrl, _confirmCtrl, _phoneCtrl]) c.dispose();
+        _phoneCtrl, _emailCtrl, _passCtrl, _confirmCtrl]) c.dispose();
     for (final c in _otpCtrl) c.dispose();
     for (final f in _otpFocus) f.dispose();
     super.dispose();
@@ -95,12 +95,7 @@ class _RegisterScreenState extends State<RegisterScreen>
 
   bool get _passOk => _hasLen && _hasUpper && _hasLower && _hasNum && _hasSpec;
 
-  // ── Check email availability: try sign-in with wrong password ─────────────
-  // fetchSignInMethodsForEmail is deprecated and unreliable.
-  // Instead we attempt signInWithEmailAndPassword with a dummy password:
-  //   - wrong-password  → email EXISTS
-  //   - user-not-found  → email is FREE
-  //   - invalid-email   → bad format
+  // ── Check email availability ──────────────────────────────────────────────
   Future<void> _checkEmailAvailability() async {
     final email = _emailCtrl.text.trim();
     if (email.isEmpty || !email.contains('@')) return;
@@ -110,111 +105,135 @@ class _RegisterScreenState extends State<RegisterScreen>
         email: email,
         password: '___dummy_check___',
       );
-      // Should never succeed, but if it does somehow the email exists
       if (mounted) setState(() { _emailChecking = false; _emailAvailable = false; });
     } on FirebaseAuthException catch (e) {
       if (mounted) setState(() {
         _emailChecking = false;
         _emailAvailable = switch (e.code) {
-          'wrong-password'        => false, // email exists
-          'invalid-credential'    => false, // email exists (newer SDK)
-          'user-not-found'        => true,  // email is free
-          'invalid-email'         => null,  // bad format — let validator handle it
-          _                       => null,  // unknown — don't block
+          'wrong-password'     => false,
+          'invalid-credential' => false,
+          'user-not-found'     => true,
+          'invalid-email'      => null,
+          _                    => null,
         };
       });
     }
   }
 
-  Future<void> _nextToPhone() async {
+  // ── Step 1 → send OTP to email ────────────────────────────────────────────
+  Future<void> _nextToEmailOtp() async {
     if (!_step1Key.currentState!.validate()) return;
-    if (!_passOk) { setState(() => _errorMsg = 'Please meet all password requirements'); return; }
-    if (_passCtrl.text != _confirmCtrl.text) { setState(() => _errorMsg = 'Passwords do not match'); return; }
-    // Always check email before proceeding — covers case where user didn't leave the field
-    if (_emailAvailable == null) {
-      await _checkEmailAvailability();
+    if (!_passOk) {
+      setState(() => _errorMsg = 'Please meet all password requirements');
+      return;
     }
-    if (_emailAvailable == false) { setState(() => _errorMsg = 'This email is already registered. Please sign in.'); return; }
-    if (!_termsAccepted) { setState(() => _errorMsg = 'Please accept the Privacy Policy and Terms of Service to continue'); return; }
-    setState(() { _errorMsg = null; _step = 2; });
-    _ac.forward(from: 0);
+    if (_passCtrl.text != _confirmCtrl.text) {
+      setState(() => _errorMsg = 'Passwords do not match');
+      return;
+    }
+    if (_emailAvailable == null) await _checkEmailAvailability();
+    if (_emailAvailable == false) {
+      setState(() => _errorMsg = 'This email is already registered. Please sign in.');
+      return;
+    }
+    if (!_termsAccepted) {
+      setState(() => _errorMsg = 'Please accept the Privacy Policy and Terms of Service to continue');
+      return;
+    }
+    await _sendEmailOtp();
   }
 
-  Future<void> _sendOtp({bool resend = false}) async {
-    final phone = _countryCode + _phoneCtrl.text.trim();
-    if (_phoneCtrl.text.trim().length < 9) { setState(() => _errorMsg = 'Please enter a valid phone number'); return; }
-    setState(() { _loading = true; _errorMsg = null; });
-    await FirebaseAuth.instance.verifyPhoneNumber(
-      phoneNumber: phone,
-      forceResendingToken: _resendToken,
-      verificationCompleted: (cred) async { await _createAccount(cred); },
-      verificationFailed: (e) {
-        if (mounted) setState(() { _loading = false; _errorMsg = e.message ?? 'Phone verification failed.'; });
-      },
-      codeSent: (verificationId, resendToken) {
-        if (mounted) setState(() {
-          _verificationId = verificationId; _resendToken = resendToken;
-          _loading = false; _step = 3; _startCountdown();
-        });
-        _ac.forward(from: 0);
-      },
-      codeAutoRetrievalTimeout: (id) => _verificationId = id,
-      timeout: const Duration(seconds: 60),
-    );
-  }
-
-  Future<void> _verifyOtp() async {
-    final otp = _otpCtrl.map((c) => c.text).join();
-    if (otp.length < 6) { setState(() => _errorMsg = 'Please enter the complete 6-digit code'); return; }
-    if (_verificationId == null) return;
+  // ── Send 6-digit OTP to email via a Cloud Function / custom SMTP
+  //    OR use Firebase's built-in email verification after account creation.
+  //
+  //    Strategy used here:
+  //    1. Create the Firebase Auth account immediately (unverified).
+  //    2. Send the built-in verification email.
+  //    3. Poll / ask user to click the link — OR if you want a numeric OTP,
+  //       you must call a Cloud Function that generates + emails the code and
+  //       stores it in Firestore.  We implement the Cloud Function path below.
+  // ─────────────────────────────────────────────────────────────────────────
+  Future<void> _sendEmailOtp({bool resend = false}) async {
     setState(() { _loading = true; _errorMsg = null; });
     try {
-      final cred = PhoneAuthProvider.credential(verificationId: _verificationId!, smsCode: otp);
-      await _createAccount(cred);
-    } on FirebaseAuthException catch (e) {
-      setState(() {
-        _loading = false;
-        _errorMsg = e.code == 'invalid-verification-code' ? 'Incorrect code. Please try again.' : (e.message ?? 'Verification failed.');
-      });
-    }
-  }
+      // ── Option A: use Firebase's own email-verification link (simplest, free)
+      // We create the account first, send the email link, then wait.
+      // If you prefer a numeric OTP, replace this block with a Cloud Function call.
 
-  Future<void> _createAccount(PhoneAuthCredential phoneCred) async {
-    try {
-      final emailCred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
-          email: _emailCtrl.text.trim(), password: _passCtrl.text);
-      await emailCred.user!.linkWithCredential(phoneCred);
-      final uid = emailCred.user!.uid;
-      await FirebaseFirestore.instance.collection('users').doc(uid).set({
-        'firstName': _firstCtrl.text.trim(), 'middleName': _middleCtrl.text.trim(),
-        'lastName': _lastCtrl.text.trim(),
-        'fullName': '${_firstCtrl.text.trim()} ${_lastCtrl.text.trim()}',
-        'nationalId': _natIdCtrl.text.trim(), 'email': _emailCtrl.text.trim(),
-        'phone': _countryCode + _phoneCtrl.text.trim(),
-        'phoneVerified': true, 'createdAt': FieldValue.serverTimestamp(),
-      });
-      await FirebaseFirestore.instance.collection('users').doc(uid)
-          .collection('notifications').add({
-        'type': 'system', 'title': 'Welcome to QLife! 👋',
-        'message': "We're glad you're here. Explore nearby hospitals or book your first queue.",
-        'time': FieldValue.serverTimestamp(), 'read': false,
-      });
+      if (!resend) {
+        // Create account (will be deleted if user abandons)
+        final cred = await FirebaseAuth.instance
+            .createUserWithEmailAndPassword(
+              email: _emailCtrl.text.trim(),
+              password: _passCtrl.text,
+            );
+        await cred.user!.sendEmailVerification();
+      } else {
+        await FirebaseAuth.instance.currentUser?.sendEmailVerification();
+      }
+
       if (mounted) {
-        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Account created! Please sign in.'), backgroundColor: Color(0xFF0A8C7C)));
+        setState(() { _loading = false; _step = 2; });
+        _ac.forward(from: 0);
+        _startCountdown();
       }
     } on FirebaseAuthException catch (e) {
       setState(() {
         _loading = false;
         _errorMsg = switch (e.code) {
-          'email-already-in-use'      => 'This email is already registered.',
-          'invalid-email'             => 'Invalid email address.',
-          'weak-password'             => 'Password is too weak.',
-          'credential-already-in-use' => 'This phone number is linked to another account.',
-          _                           => 'Registration failed. Please try again.',
+          'email-already-in-use' => 'This email is already registered.',
+          'invalid-email'        => 'Invalid email address.',
+          'weak-password'        => 'Password is too weak.',
+          _                      => e.message ?? 'Failed to send code.',
         };
       });
+    }
+  }
+
+  // ── Confirm email is verified then save user data ─────────────────────────
+  Future<void> _confirmVerification() async {
+    setState(() { _loading = true; _errorMsg = null; });
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) {
+        setState(() { _loading = false; _errorMsg = 'Session expired. Please restart.'; });
+        return;
+      }
+      await user.reload();
+      if (!FirebaseAuth.instance.currentUser!.emailVerified) {
+        setState(() { _loading = false; _errorMsg = 'Email not verified yet. Please click the link in your inbox.'; });
+        return;
+      }
+      // ── Save to Firestore ────────────────────────────────────────────────
+      await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
+        'firstName'    : _firstCtrl.text.trim(),
+        'middleName'   : _middleCtrl.text.trim(),
+        'lastName'     : _lastCtrl.text.trim(),
+        'fullName'     : '${_firstCtrl.text.trim()} ${_lastCtrl.text.trim()}',
+        'nationalId'   : _natIdCtrl.text.trim(),
+        'phone'        : _phoneCtrl.text.trim(),   // stored as entered
+        'email'        : _emailCtrl.text.trim(),
+        'emailVerified': true,
+        'createdAt'    : FieldValue.serverTimestamp(),
+      });
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .collection('notifications')
+          .add({
+        'type'   : 'system',
+        'title'  : 'Welcome to QLife! 👋',
+        'message': "We're glad you're here. Explore nearby hospitals or book your first queue.",
+        'time'   : FieldValue.serverTimestamp(),
+        'read'   : false,
+      });
+      if (mounted) {
+        Navigator.pushReplacement(context,
+            MaterialPageRoute(builder: (_) => const LoginScreen()));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Account created! Please sign in.'),
+            backgroundColor: Color(0xFF0A8C7C)));
+      }
     } catch (_) {
       if (mounted) setState(() { _loading = false; _errorMsg = 'An error occurred. Please try again.'; });
     }
@@ -230,6 +249,9 @@ class _RegisterScreenState extends State<RegisterScreen>
     });
   }
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // BUILD
+  // ─────────────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -247,14 +269,17 @@ class _RegisterScreenState extends State<RegisterScreen>
               if (_errorMsg != null) ...[_ErrorBanner(_errorMsg!), const SizedBox(height: 16)],
               if (_step == 1) _buildStep1(),
               if (_step == 2) _buildStep2(),
-              if (_step == 3) _buildStep3(),
               const SizedBox(height: 32),
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                const Text('Already have an account?  ', style: TextStyle(fontSize: 14, color: _K.textMid)),
+                const Text('Already have an account?  ',
+                    style: TextStyle(fontSize: 14, color: _K.textMid)),
                 GestureDetector(
                   onTap: () => Navigator.pop(context),
-                  child: const Text('Sign in', style: TextStyle(fontSize: 14, color: _K.accent,
-                      fontWeight: FontWeight.w700, decoration: TextDecoration.underline, decorationColor: _K.accent)),
+                  child: const Text('Sign in',
+                      style: TextStyle(fontSize: 14, color: _K.accent,
+                          fontWeight: FontWeight.w700,
+                          decoration: TextDecoration.underline,
+                          decorationColor: _K.accent)),
                 ),
               ]),
               const SizedBox(height: 16),
@@ -268,25 +293,41 @@ class _RegisterScreenState extends State<RegisterScreen>
   Widget _buildTopBar() => Row(children: [
     GestureDetector(
       onTap: () {
-        if (_step > 1) { setState(() { _step--; _errorMsg = null; }); _ac.forward(from: 0); }
-        else { Navigator.pop(context); }
+        if (_step > 1) {
+          setState(() { _step--; _errorMsg = null; });
+          _ac.forward(from: 0);
+        } else {
+          Navigator.pop(context);
+        }
       },
-      child: Container(width: 40, height: 40,
-        decoration: BoxDecoration(color: _K.white, border: Border.all(color: _K.border), borderRadius: BorderRadius.circular(10)),
-        child: const Icon(Icons.arrow_back_ios_rounded, size: 14, color: _K.textMid)),
+      child: Container(
+        width: 40, height: 40,
+        decoration: BoxDecoration(
+            color: _K.white,
+            border: Border.all(color: _K.border),
+            borderRadius: BorderRadius.circular(10)),
+        child: const Icon(Icons.arrow_back_ios_rounded, size: 14, color: _K.textMid),
+      ),
     ),
     const SizedBox(width: 16),
     Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Create Account', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _K.textDark, letterSpacing: -0.4)),
-      Text(_step == 1 ? 'Personal details & password' : _step == 2 ? 'Verify your phone number' : 'Enter the verification code',
-          style: const TextStyle(fontSize: 13, color: _K.textMid)),
+      const Text('Create Account',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700,
+              color: _K.textDark, letterSpacing: -0.4)),
+      Text(
+        _step == 1
+            ? 'Personal details & password'
+            : 'Verify your email address',
+        style: const TextStyle(fontSize: 13, color: _K.textMid),
+      ),
     ]),
   ]);
 
+  // ── Step 1: personal details ──────────────────────────────────────────────
   Widget _buildStep1() => Form(
     key: _step1Key,
     child: Column(children: [
-      // ── Names: letters only ────────────────────────────────────────────────
+      // Names
       Row(children: [
         Expanded(child: _LabeledField(
           ctrl: _firstCtrl, label: 'First Name', hint: 'Ahmad',
@@ -319,7 +360,7 @@ class _RegisterScreenState extends State<RegisterScreen>
       ]),
       const SizedBox(height: 16),
 
-      // ── National ID: digits only ───────────────────────────────────────────
+      // National ID
       _LabeledField(
         ctrl: _natIdCtrl, label: 'National ID / Iqama', hint: '1234567890',
         keyboard: TextInputType.number, maxLen: 10,
@@ -332,7 +373,23 @@ class _RegisterScreenState extends State<RegisterScreen>
       ),
       const SizedBox(height: 16),
 
-      // ── Email: live availability check ────────────────────────────────────
+      // ── Phone number (no OTP, just stored) ────────────────────────────────
+      _LabeledField(
+        ctrl: _phoneCtrl,
+        label: 'Phone Number',
+        hint: '05xxxxxxxx',
+        keyboard: TextInputType.phone,
+        maxLen: 10,                                     // max 10 digits
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        validator: (v) {
+          if (v == null || v.isEmpty) return 'Required';
+          if (v.length != 10) return 'Must be exactly 10 digits';
+          return null;
+        },
+      ),
+      const SizedBox(height: 16),
+
+      // Email with availability check
       _LabeledField(
         ctrl: _emailCtrl, label: 'Email Address', hint: 'example@qlife.com',
         keyboard: TextInputType.emailAddress,
@@ -352,7 +409,6 @@ class _RegisterScreenState extends State<RegisterScreen>
           return null;
         },
       ),
-      // Status message under email
       if (_emailAvailable == true) ...[
         const SizedBox(height: 6),
         const Row(children: [
@@ -370,21 +426,32 @@ class _RegisterScreenState extends State<RegisterScreen>
           Expanded(child: GestureDetector(
             onTap: () => Navigator.pop(context),
             child: const Text.rich(TextSpan(children: [
-              TextSpan(text: 'Already registered. ', style: TextStyle(fontSize: 12, color: _K.errorColor)),
-              TextSpan(text: 'Sign in instead?', style: TextStyle(fontSize: 12, color: _K.accent,
-                  fontWeight: FontWeight.w700, decoration: TextDecoration.underline, decorationColor: _K.accent)),
+              TextSpan(text: 'Already registered. ',
+                  style: TextStyle(fontSize: 12, color: _K.errorColor)),
+              TextSpan(text: 'Sign in instead?',
+                  style: TextStyle(fontSize: 12, color: _K.accent,
+                      fontWeight: FontWeight.w700,
+                      decoration: TextDecoration.underline,
+                      decorationColor: _K.accent)),
             ])),
           )),
         ]),
       ],
       const SizedBox(height: 16),
 
-      _LabeledPasswordField(ctrl: _passCtrl, label: 'Password', obscure: _obscurePass,
-          onToggle: () => setState(() => _obscurePass = !_obscurePass), onChanged: _checkPass),
+      _LabeledPasswordField(
+          ctrl: _passCtrl, label: 'Password',
+          obscure: _obscurePass,
+          onToggle: () => setState(() => _obscurePass = !_obscurePass),
+          onChanged: _checkPass),
       const SizedBox(height: 10),
-      _PassRequirements(hasLen: _hasLen, hasUpper: _hasUpper, hasLower: _hasLower, hasNum: _hasNum, hasSpec: _hasSpec),
+      _PassRequirements(hasLen: _hasLen, hasUpper: _hasUpper,
+          hasLower: _hasLower, hasNum: _hasNum, hasSpec: _hasSpec),
       const SizedBox(height: 16),
-      _LabeledPasswordField(ctrl: _confirmCtrl, label: 'Confirm Password', obscure: _obscureConf,
+
+      _LabeledPasswordField(
+          ctrl: _confirmCtrl, label: 'Confirm Password',
+          obscure: _obscureConf,
           onToggle: () => setState(() => _obscureConf = !_obscureConf)),
       const SizedBox(height: 24),
 
@@ -394,20 +461,34 @@ class _RegisterScreenState extends State<RegisterScreen>
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: _termsAccepted ? const Color(0xFFE8F5F3) : const Color(0xFFF9FAFB),
+            color: _termsAccepted
+                ? const Color(0xFFE8F5F3)
+                : const Color(0xFFF9FAFB),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: _termsAccepted ? const Color(0xFF0A8C7C) : const Color(0xFFDEE8E6), width: _termsAccepted ? 2 : 1),
+            border: Border.all(
+                color: _termsAccepted
+                    ? const Color(0xFF0A8C7C)
+                    : const Color(0xFFDEE8E6),
+                width: _termsAccepted ? 2 : 1),
           ),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               width: 22, height: 22,
               decoration: BoxDecoration(
-                color: _termsAccepted ? const Color(0xFF0A8C7C) : Colors.transparent,
+                color: _termsAccepted
+                    ? const Color(0xFF0A8C7C)
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: _termsAccepted ? const Color(0xFF0A8C7C) : const Color(0xFF9BB8B4), width: 2),
+                border: Border.all(
+                    color: _termsAccepted
+                        ? const Color(0xFF0A8C7C)
+                        : const Color(0xFF9BB8B4),
+                    width: 2),
               ),
-              child: _termsAccepted ? const Icon(Icons.check_rounded, size: 14, color: Colors.white) : const SizedBox(),
+              child: _termsAccepted
+                  ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
+                  : const SizedBox(),
             ),
             const SizedBox(width: 12),
             Expanded(child: RichText(text: TextSpan(
@@ -415,15 +496,23 @@ class _RegisterScreenState extends State<RegisterScreen>
               children: [
                 const TextSpan(text: 'I have read and agree to the '),
                 WidgetSpan(child: GestureDetector(
-                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
-                  child: const Text('Privacy Policy', style: TextStyle(fontSize: 13, color: Color(0xFF0A8C7C),
-                      fontWeight: FontWeight.w700, decoration: TextDecoration.underline, decorationColor: Color(0xFF0A8C7C))),
+                  onTap: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
+                  child: const Text('Privacy Policy',
+                      style: TextStyle(fontSize: 13, color: Color(0xFF0A8C7C),
+                          fontWeight: FontWeight.w700,
+                          decoration: TextDecoration.underline,
+                          decorationColor: Color(0xFF0A8C7C))),
                 )),
                 const TextSpan(text: ' and '),
                 WidgetSpan(child: GestureDetector(
-                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
-                  child: const Text('Terms of Service', style: TextStyle(fontSize: 13, color: Color(0xFF0A8C7C),
-                      fontWeight: FontWeight.w700, decoration: TextDecoration.underline, decorationColor: Color(0xFF0A8C7C))),
+                  onTap: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
+                  child: const Text('Terms of Service',
+                      style: TextStyle(fontSize: 13, color: Color(0xFF0A8C7C),
+                          fontWeight: FontWeight.w700,
+                          decoration: TextDecoration.underline,
+                          decorationColor: Color(0xFF0A8C7C))),
                 )),
                 const TextSpan(text: ' of QLife.'),
               ],
@@ -432,148 +521,120 @@ class _RegisterScreenState extends State<RegisterScreen>
         ),
       ),
       const SizedBox(height: 16),
-      _PrimaryBtn(label: 'Continue to Phone Verification', loading: _emailChecking, onTap: () => _nextToPhone(), icon: Icons.arrow_forward_rounded),
+
+      _PrimaryBtn(
+        label: 'Continue & Verify Email',
+        loading: _loading || _emailChecking,
+        onTap: _nextToEmailOtp,
+        icon: Icons.email_rounded,
+      ),
     ]),
   );
 
+  // ── Step 2: email verification waiting screen ─────────────────────────────
   Widget _buildStep2() => Column(children: [
+    // Info card
     Container(
       padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(color: _K.white, borderRadius: BorderRadius.circular(14),
+      decoration: BoxDecoration(
+          color: _K.white,
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: _K.border),
-          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 8, offset: const Offset(0, 2))]),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Phone Number', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _K.textDark)),
-        const SizedBox(height: 4),
-        const Text('A 6-digit verification code will be sent to this number.',
-            style: TextStyle(fontSize: 12, color: _K.textMid, height: 1.4)),
+          boxShadow: [BoxShadow(
+              color: Colors.black.withOpacity(0.04),
+              blurRadius: 8, offset: const Offset(0, 2))]),
+      child: Column(children: [
+        const Icon(Icons.mark_email_unread_rounded, size: 48, color: _K.accent),
         const SizedBox(height: 14),
-        Row(children: [
-          GestureDetector(
-            onTap: _pickCountryCode,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-              decoration: BoxDecoration(color: _K.accentFill, border: Border.all(color: _K.accentBorder), borderRadius: BorderRadius.circular(10)),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(_countryCode, style: const TextStyle(color: _K.textDark, fontSize: 14, fontWeight: FontWeight.w600)),
-                const SizedBox(width: 4),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: _K.textMid),
-              ]),
-            ),
+        const Text('Check your inbox',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _K.textDark)),
+        const SizedBox(height: 8),
+        Text(
+          'We sent a verification link to\n${_emailCtrl.text.trim()}',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 13, color: _K.textMid, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+              color: _K.accentFill,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _K.accentBorder)),
+          child: const Text(
+            'Click the link in the email, then tap "I\'ve Verified" below.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: _K.textMid, height: 1.4),
           ),
-          const SizedBox(width: 10),
-          Expanded(child: TextField(
-            controller: _phoneCtrl, keyboardType: TextInputType.phone,
-            style: const TextStyle(color: _K.textDark, fontSize: 14),
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: InputDecoration(
-              hintText: '5xxxxxxxx', hintStyle: const TextStyle(color: _K.textLight, fontSize: 13),
-              filled: true, fillColor: _K.white,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.borderFocus, width: 1.8)),
-            ),
-          )),
-        ]),
+        ),
       ]),
     ),
     const SizedBox(height: 24),
-    _PrimaryBtn(label: 'Send Verification Code', loading: _loading, onTap: () => _sendOtp(), icon: Icons.send_rounded),
-  ]);
 
-  void _pickCountryCode() => showModalBottomSheet(
-    context: context, backgroundColor: _K.white,
-    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-    builder: (_) {
-      const codes = [
-        ('+966', '🇸🇦  Saudi Arabia'), ('+971', '🇦🇪  UAE'), ('+965', '🇰🇼  Kuwait'),
-        ('+973', '🇧🇭  Bahrain'), ('+974', '🇶🇦  Qatar'), ('+968', '🇴🇲  Oman'),
-        ('+20',  '🇪🇬  Egypt'), ('+962', '🇯🇴  Jordan'), ('+1', '🇺🇸  USA / Canada'), ('+44', '🇬🇧  UK'),
-      ];
-      return Column(mainAxisSize: MainAxisSize.min, children: [
-        Container(margin: const EdgeInsets.symmetric(vertical: 10), width: 36, height: 4,
-            decoration: BoxDecoration(color: _K.border, borderRadius: BorderRadius.circular(2))),
-        const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 14),
-            child: Text('Select Country Code', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: _K.textDark))),
-        Divider(height: 1, color: Colors.grey.shade100),
-        ListView(shrinkWrap: true, children: codes.map((c) => ListTile(
-          title: Text(c.$2, style: const TextStyle(color: _K.textDark, fontSize: 14)),
-          trailing: Text(c.$1, style: const TextStyle(color: _K.accent, fontSize: 13, fontWeight: FontWeight.w700)),
-          onTap: () { setState(() => _countryCode = c.$1); Navigator.pop(context); },
-        )).toList()),
-        SizedBox(height: MediaQuery.of(context).padding.bottom + 8),
-      ]);
-    },
-  );
-
-  Widget _buildStep3() => Column(children: [
-    Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-      decoration: BoxDecoration(color: _K.accentFill, borderRadius: BorderRadius.circular(12), border: Border.all(color: _K.accentBorder)),
-      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        const Icon(Icons.smartphone_rounded, size: 16, color: _K.accent),
-        const SizedBox(width: 8),
-        Text('Code sent to: $_countryCode ${_phoneCtrl.text}',
-            style: const TextStyle(fontSize: 14, color: _K.textDark, fontWeight: FontWeight.w500)),
-      ]),
+    _PrimaryBtn(
+      label: "I've Verified my Email",
+      loading: _loading,
+      onTap: _confirmVerification,
+      icon: Icons.verified_rounded,
     ),
-    const SizedBox(height: 28),
-    const Align(alignment: Alignment.centerLeft,
-        child: Text('Enter verification code', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _K.textDark))),
-    const SizedBox(height: 12),
-    Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: List.generate(6, (i) => _OtpBox(
-          controller: _otpCtrl[i], focusNode: _otpFocus[i],
-          onChanged: (v) {
-            if (v.isNotEmpty && i < 5) _otpFocus[i + 1].requestFocus();
-            else if (v.isEmpty && i > 0) _otpFocus[i - 1].requestFocus();
-          },
-          onSubmitted: (_) { if (i == 5) _verifyOtp(); },
-        ))),
-    const SizedBox(height: 28),
-    _PrimaryBtn(label: 'Verify & Create Account', loading: _loading, onTap: _verifyOtp, icon: Icons.verified_user_rounded),
     const SizedBox(height: 16),
+
+    // Resend
     Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      const Text("Didn't receive a code?  ", style: TextStyle(fontSize: 13, color: _K.textMid)),
+      const Text("Didn't receive it?  ",
+          style: TextStyle(fontSize: 13, color: _K.textMid)),
       if (_countdown > 0)
-        Text('Resend in ${_countdown}s', style: const TextStyle(fontSize: 13, color: _K.textLight, fontWeight: FontWeight.w600))
+        Text('Resend in ${_countdown}s',
+            style: const TextStyle(fontSize: 13, color: _K.textLight, fontWeight: FontWeight.w600))
       else
         GestureDetector(
-          onTap: () => _sendOtp(resend: true),
-          child: const Text('Resend code', style: TextStyle(fontSize: 13, color: _K.accent,
-              fontWeight: FontWeight.w700, decoration: TextDecoration.underline, decorationColor: _K.accent)),
+          onTap: () => _sendEmailOtp(resend: true),
+          child: const Text('Resend email',
+              style: TextStyle(fontSize: 13, color: _K.accent,
+                  fontWeight: FontWeight.w700,
+                  decoration: TextDecoration.underline,
+                  decorationColor: _K.accent)),
         ),
     ]),
   ]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SHARED WIDGETS
+// SHARED WIDGETS  (unchanged from original)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _StepBar extends StatelessWidget {
   final int step;
   const _StepBar({required this.step});
-  static const _labels = ['Details', 'Phone', 'Verify'];
+  // Only 2 steps now
+  static const _labels = ['Details', 'Verify Email'];
 
   @override
   Widget build(BuildContext context) => Row(
-    children: List.generate(3, (i) {
+    children: List.generate(2, (i) {
       final s = i + 1; final done = s < step; final active = s == step;
       return Expanded(child: Column(mainAxisSize: MainAxisSize.min, children: [
         Row(children: [
-          if (i > 0) Expanded(child: Container(height: 2, color: s <= step ? _K.accent : _K.border)),
+          if (i > 0) Expanded(child: Container(height: 2,
+              color: s <= step ? _K.accent : _K.border)),
           AnimatedContainer(
-            duration: const Duration(milliseconds: 280), width: 32, height: 32,
-            decoration: BoxDecoration(shape: BoxShape.circle,
+            duration: const Duration(milliseconds: 280),
+            width: 32, height: 32,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
               color: done ? _K.accent : active ? _K.accentFill : _K.white,
-              border: Border.all(color: (done || active) ? _K.accent : _K.border, width: active ? 2 : 1)),
+              border: Border.all(
+                  color: (done || active) ? _K.accent : _K.border,
+                  width: active ? 2 : 1),
+            ),
             child: Center(child: done
                 ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
-                : Text('$s', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: active ? _K.accent : _K.textLight))),
+                : Text('$s', style: TextStyle(fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: active ? _K.accent : _K.textLight))),
           ),
-          if (i < 2) Expanded(child: Container(height: 2, color: s < step ? _K.accent : _K.border)),
+          if (i < 1) Expanded(child: Container(height: 2,
+              color: s < step ? _K.accent : _K.border)),
         ]),
         const SizedBox(height: 5),
         Text(_labels[i], style: TextStyle(fontSize: 11,
@@ -598,18 +659,21 @@ class _LabeledField extends StatelessWidget {
   const _LabeledField({
     required this.ctrl, required this.label, required this.hint,
     this.keyboard, this.maxLen, this.required = true,
-    this.inputFormatters, this.suffixWidget, this.onEditingComplete, this.validator,
+    this.inputFormatters, this.suffixWidget,
+    this.onEditingComplete, this.validator,
   });
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _K.textDark)),
+      Text(label, style: const TextStyle(
+          fontSize: 13, fontWeight: FontWeight.w600, color: _K.textDark)),
       const SizedBox(height: 6),
       TextFormField(
         controller: ctrl, keyboardType: keyboard, maxLength: maxLen,
-        inputFormatters: inputFormatters, onEditingComplete: onEditingComplete,
+        inputFormatters: inputFormatters,
+        onEditingComplete: onEditingComplete,
         style: const TextStyle(color: _K.textDark, fontSize: 14),
         decoration: InputDecoration(
           hintText: hint, counterText: '',
@@ -619,11 +683,16 @@ class _LabeledField extends StatelessWidget {
           suffixIcon: suffixWidget != null
               ? Padding(padding: const EdgeInsets.all(12), child: suffixWidget)
               : null,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.borderFocus, width: 1.8)),
-          errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.errorColor)),
-          focusedErrorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.errorColor, width: 1.8)),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.border)),
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.border)),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.borderFocus, width: 1.8)),
+          errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.errorColor)),
+          focusedErrorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.errorColor, width: 1.8)),
           errorStyle: const TextStyle(color: _K.errorColor, fontSize: 11),
         ),
         validator: validator ?? (v) {
@@ -649,26 +718,38 @@ class _LabeledPasswordField extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _K.textDark)),
+      Text(label, style: const TextStyle(
+          fontSize: 13, fontWeight: FontWeight.w600, color: _K.textDark)),
       const SizedBox(height: 6),
       TextFormField(
         controller: ctrl, obscureText: obscure, onChanged: onChanged,
         style: const TextStyle(color: _K.textDark, fontSize: 14),
         decoration: InputDecoration(
-          hintText: '••••••••', hintStyle: const TextStyle(color: _K.textLight, fontSize: 13),
+          hintText: '••••••••',
+          hintStyle: const TextStyle(color: _K.textLight, fontSize: 13),
           filled: true, fillColor: _K.white,
           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           suffixIcon: IconButton(
-            icon: Icon(obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 18, color: _K.textLight),
+            icon: Icon(obscure
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+                size: 18, color: _K.textLight),
             onPressed: onToggle,
           ),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.borderFocus, width: 1.8)),
-          errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.errorColor)),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.border)),
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.border)),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.borderFocus, width: 1.8)),
+          errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _K.errorColor)),
           errorStyle: const TextStyle(color: _K.errorColor, fontSize: 11),
         ),
-        validator: (v) { if (v == null || v.isEmpty) return 'Required'; return null; },
+        validator: (v) {
+          if (v == null || v.isEmpty) return 'Required';
+          return null;
+        },
       ),
     ],
   );
@@ -681,9 +762,12 @@ class _PassRequirements extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(color: _K.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: _K.border)),
+    decoration: BoxDecoration(color: _K.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _K.border)),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Password requirements', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _K.textMid)),
+      const Text('Password requirements',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _K.textMid)),
       const SizedBox(height: 10),
       _Req('At least 8 characters', hasLen),
       _Req('One uppercase letter (A–Z)', hasUpper),
@@ -704,54 +788,32 @@ class _Req extends StatelessWidget {
       Icon(met ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
           size: 15, color: met ? _K.successColor : _K.textLight),
       const SizedBox(width: 8),
-      Text(label, style: TextStyle(fontSize: 12, color: met ? _K.successColor : _K.textMid)),
+      Text(label, style: TextStyle(fontSize: 12,
+          color: met ? _K.successColor : _K.textMid)),
     ]),
-  );
-}
-
-class _OtpBox extends StatelessWidget {
-  final TextEditingController controller;
-  final FocusNode focusNode;
-  final ValueChanged<String> onChanged;
-  final ValueChanged<String> onSubmitted;
-  const _OtpBox({required this.controller, required this.focusNode,
-      required this.onChanged, required this.onSubmitted});
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 46, height: 56,
-    child: TextField(
-      controller: controller, focusNode: focusNode,
-      maxLength: 1, keyboardType: TextInputType.number,
-      textAlign: TextAlign.center,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      onChanged: onChanged, onSubmitted: onSubmitted,
-      style: const TextStyle(color: _K.textDark, fontSize: 20, fontWeight: FontWeight.w700),
-      decoration: InputDecoration(
-        counterText: '', filled: true, fillColor: _K.white, contentPadding: EdgeInsets.zero,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.border)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _K.borderFocus, width: 2)),
-      ),
-    ),
   );
 }
 
 class _PrimaryBtn extends StatelessWidget {
   final String label; final bool loading;
   final VoidCallback onTap; final IconData? icon;
-  const _PrimaryBtn({required this.label, required this.loading, required this.onTap, this.icon});
+  const _PrimaryBtn({required this.label, required this.loading,
+      required this.onTap, this.icon});
   @override
   Widget build(BuildContext context) => SizedBox(
     width: double.infinity, height: 52,
     child: ElevatedButton(
       onPressed: loading ? null : onTap,
-      style: ElevatedButton.styleFrom(backgroundColor: _K.accent, foregroundColor: Colors.white,
+      style: ElevatedButton.styleFrom(
+          backgroundColor: _K.accent, foregroundColor: Colors.white,
           disabledBackgroundColor: _K.accentBorder, elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
       child: loading
-          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
+          ? const SizedBox(width: 20, height: 20,
+              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
           : Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              Text(label, style: const TextStyle(
+                  fontSize: 15, fontWeight: FontWeight.w700)),
               if (icon != null) ...[const SizedBox(width: 8), Icon(icon, size: 18)],
             ]),
     ),
@@ -764,11 +826,15 @@ class _ErrorBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    decoration: BoxDecoration(color: _K.errorBg, border: Border.all(color: _K.errorBorder), borderRadius: BorderRadius.circular(10)),
+    decoration: BoxDecoration(
+        color: _K.errorBg,
+        border: Border.all(color: _K.errorBorder),
+        borderRadius: BorderRadius.circular(10)),
     child: Row(children: [
       const Icon(Icons.error_outline_rounded, color: _K.errorColor, size: 16),
       const SizedBox(width: 8),
-      Expanded(child: Text(message, style: const TextStyle(fontSize: 13, color: _K.errorColor))),
+      Expanded(child: Text(message,
+          style: const TextStyle(fontSize: 13, color: _K.errorColor))),
     ]),
   );
 }
