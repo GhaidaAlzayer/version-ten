@@ -95,28 +95,24 @@ class _RegisterScreenState extends State<RegisterScreen>
 
   bool get _passOk => _hasLen && _hasUpper && _hasLower && _hasNum && _hasSpec;
 
-  // ── Check email availability ──────────────────────────────────────────────
+  // ── Check email availability from Firestore ───────────────────────────────
   Future<void> _checkEmailAvailability() async {
-    final email = _emailCtrl.text.trim();
+    final email = _emailCtrl.text.trim().toLowerCase();
     if (email.isEmpty || !email.contains('@')) return;
     setState(() { _emailChecking = true; _emailAvailable = null; });
     try {
-      await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: email,
-        password: '___dummy_check___',
-      );
-      if (mounted) setState(() { _emailChecking = false; _emailAvailable = false; });
-    } on FirebaseAuthException catch (e) {
+      final query = await FirebaseFirestore.instance
+          .collection('users')
+          .where('email', isEqualTo: email)
+          .limit(1)
+          .get();
       if (mounted) setState(() {
         _emailChecking = false;
-        _emailAvailable = switch (e.code) {
-          'wrong-password'     => false,
-          'invalid-credential' => false,
-          'user-not-found'     => true,
-          'invalid-email'      => null,
-          _                    => null,
-        };
+        _emailAvailable = query.docs.isEmpty; // true = متاح، false = مسجل
       });
+    } catch (_) {
+      // لو فشل الاتصال، ما نوقف المستخدم — نخليه يكمل
+      if (mounted) setState(() { _emailChecking = false; _emailAvailable = true; });
     }
   }
 
