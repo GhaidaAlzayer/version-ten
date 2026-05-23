@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -7,20 +8,20 @@ import 'login_screen.dart';
 import 'privacy_policy_screen.dart';
 
 class _K {
-  static const white        = Color(0xFFFFFFFF);
-  static const pageBg       = Color(0xFFF5F8F7);
-  static const accent       = Color(0xFF0A8C7C);
-  static const accentFill   = Color(0xFFE8F5F3);
-  static const accentBorder = Color(0xFFADD8D1);
-  static const textDark     = Color(0xFF0F1F1D);
-  static const textMid      = Color(0xFF4D6D69);
-  static const textLight    = Color(0xFF9BB8B4);
-  static const border       = Color(0xFFDEE8E6);
-  static const borderFocus  = Color(0xFF0A8C7C);
-  static const errorColor   = Color(0xFFDC2626);
+  static const white        = Colors.white;
+  static const pageBg       = AppColors.gray50;
+  static const accent       = AppColors.primaryTeal;
+  static const accentFill   = Color(0xFFE6F0F3);
+  static const accentBorder = Color(0xFFB0CDD5);
+  static const textDark     = AppColors.textDark;
+  static const textMid      = AppColors.textGray;
+  static const textLight    = AppColors.gray400;
+  static const border       = AppColors.borderGray;
+  static const borderFocus  = AppColors.primaryTeal;
+  static const errorColor   = AppColors.error;
   static const errorBg      = Color(0xFFFEF2F2);
   static const errorBorder  = Color(0xFFFCA5A5);
-  static const successColor = Color(0xFF16A34A);
+  static const successColor = AppColors.success;
   static const successBg    = Color(0xFFF0FDF4);
   static const successBorder = Color(0xFFBBF7D0);
   static const warningColor = Color(0xFFD97706);
@@ -34,40 +35,41 @@ class RegisterScreen extends StatefulWidget {
 
 class _RegisterScreenState extends State<RegisterScreen>
     with SingleTickerProviderStateMixin {
-  // Step 1 = personal details, Step 2 = email OTP
   int _step = 1;
 
   final _firstCtrl   = TextEditingController();
   final _middleCtrl  = TextEditingController();
   final _lastCtrl    = TextEditingController();
   final _natIdCtrl   = TextEditingController();
-  final _phoneCtrl   = TextEditingController(); // ← phone field (no OTP)
+  final _phoneCtrl   = TextEditingController();
   final _emailCtrl   = TextEditingController();
   final _passCtrl    = TextEditingController();
   final _confirmCtrl = TextEditingController();
   final _step1Key    = GlobalKey<FormState>();
 
-  bool _obscurePass  = true;
-  bool _obscureConf  = true;
+  bool _obscurePass   = true;
+  bool _obscureConf   = true;
   bool _termsAccepted = false;
 
-  // Email availability check
   bool _emailChecking  = false;
-  bool? _emailAvailable; // null=unchecked, true=available, false=taken
+  bool? _emailAvailable;
 
-  // Password strength
   bool _hasLen = false, _hasUpper = false, _hasLower = false,
        _hasNum = false, _hasSpec  = false;
+  bool _passStarted = false;
 
-  // Email OTP (6-digit code sent via Firebase ActionCodeSettings)
   final List<TextEditingController> _otpCtrl =
       List.generate(6, (_) => TextEditingController());
   final List<FocusNode> _otpFocus =
       List.generate(6, (_) => FocusNode());
-  int  _countdown = 0;
+  int _countdown = 0;
 
   bool    _loading  = false;
   String? _errorMsg;
+
+  // ── Auto-polling ──────────────────────────────────────────────────────────
+  Timer? _pollingTimer;
+  bool   _verified = false; // true لما يتحقق الإيميل
 
   late final AnimationController _ac = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 350))
@@ -77,6 +79,7 @@ class _RegisterScreenState extends State<RegisterScreen>
 
   @override
   void dispose() {
+    _pollingTimer?.cancel();
     _ac.dispose();
     for (final c in [_firstCtrl, _middleCtrl, _lastCtrl, _natIdCtrl,
         _phoneCtrl, _emailCtrl, _passCtrl, _confirmCtrl]) c.dispose();
@@ -85,7 +88,23 @@ class _RegisterScreenState extends State<RegisterScreen>
     super.dispose();
   }
 
+  // ── يبدأ يفحص كل 3 ثواني ─────────────────────────────────────────────────
+  void _startPolling() {
+    _pollingTimer?.cancel();
+    _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      await user.reload();
+      if (FirebaseAuth.instance.currentUser!.emailVerified && mounted) {
+        _pollingTimer?.cancel();
+        setState(() => _verified = true);
+        await _saveUserAndNavigate();
+      }
+    });
+  }
+
   void _checkPass(String p) => setState(() {
+    _passStarted = p.isNotEmpty;
     _hasLen   = p.length >= 8;
     _hasUpper = p.contains(RegExp(r'[A-Z]'));
     _hasLower = p.contains(RegExp(r'[a-z]'));
@@ -95,7 +114,6 @@ class _RegisterScreenState extends State<RegisterScreen>
 
   bool get _passOk => _hasLen && _hasUpper && _hasLower && _hasNum && _hasSpec;
 
-  // ── Check email availability from Firestore ───────────────────────────────
   Future<void> _checkEmailAvailability() async {
     final email = _emailCtrl.text.trim().toLowerCase();
     if (email.isEmpty || !email.contains('@')) return;
@@ -108,15 +126,13 @@ class _RegisterScreenState extends State<RegisterScreen>
           .get();
       if (mounted) setState(() {
         _emailChecking = false;
-        _emailAvailable = query.docs.isEmpty; // true = متاح، false = مسجل
+        _emailAvailable = query.docs.isEmpty;
       });
     } catch (_) {
-      // لو فشل الاتصال، ما نوقف المستخدم — نخليه يكمل
       if (mounted) setState(() { _emailChecking = false; _emailAvailable = true; });
     }
   }
 
-  // ── Step 1 → send OTP to email ────────────────────────────────────────────
   Future<void> _nextToEmailOtp() async {
     if (!_step1Key.currentState!.validate()) return;
     if (!_passOk) {
@@ -139,39 +155,23 @@ class _RegisterScreenState extends State<RegisterScreen>
     await _sendEmailOtp();
   }
 
-  // ── Send 6-digit OTP to email via a Cloud Function / custom SMTP
-  //    OR use Firebase's built-in email verification after account creation.
-  //
-  //    Strategy used here:
-  //    1. Create the Firebase Auth account immediately (unverified).
-  //    2. Send the built-in verification email.
-  //    3. Poll / ask user to click the link — OR if you want a numeric OTP,
-  //       you must call a Cloud Function that generates + emails the code and
-  //       stores it in Firestore.  We implement the Cloud Function path below.
-  // ─────────────────────────────────────────────────────────────────────────
   Future<void> _sendEmailOtp({bool resend = false}) async {
     setState(() { _loading = true; _errorMsg = null; });
     try {
-      // ── Option A: use Firebase's own email-verification link (simplest, free)
-      // We create the account first, send the email link, then wait.
-      // If you prefer a numeric OTP, replace this block with a Cloud Function call.
-
       if (!resend) {
-        // Create account (will be deleted if user abandons)
-        final cred = await FirebaseAuth.instance
-            .createUserWithEmailAndPassword(
-              email: _emailCtrl.text.trim(),
-              password: _passCtrl.text,
-            );
+        final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+          email: _emailCtrl.text.trim(),
+          password: _passCtrl.text,
+        );
         await cred.user!.sendEmailVerification();
       } else {
         await FirebaseAuth.instance.currentUser?.sendEmailVerification();
       }
-
       if (mounted) {
-        setState(() { _loading = false; _step = 2; });
+        setState(() { _loading = false; _step = 2; _verified = false; });
         _ac.forward(from: 0);
         _startCountdown();
+        _startPolling(); // ← يبدأ الفحص التلقائي
       }
     } on FirebaseAuthException catch (e) {
       setState(() {
@@ -186,28 +186,17 @@ class _RegisterScreenState extends State<RegisterScreen>
     }
   }
 
-  // ── Confirm email is verified then save user data ─────────────────────────
-  Future<void> _confirmVerification() async {
-    setState(() { _loading = true; _errorMsg = null; });
+  // ── يحفظ بيانات المستخدم في Firestore ويروح للـ Login ─────────────────────
+  Future<void> _saveUserAndNavigate() async {
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) {
-        setState(() { _loading = false; _errorMsg = 'Session expired. Please restart.'; });
-        return;
-      }
-      await user.reload();
-      if (!FirebaseAuth.instance.currentUser!.emailVerified) {
-        setState(() { _loading = false; _errorMsg = 'Email not verified yet. Please click the link in your inbox.'; });
-        return;
-      }
-      // ── Save to Firestore ────────────────────────────────────────────────
+      final user = FirebaseAuth.instance.currentUser!;
       await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
         'firstName'    : _firstCtrl.text.trim(),
         'middleName'   : _middleCtrl.text.trim(),
         'lastName'     : _lastCtrl.text.trim(),
         'fullName'     : '${_firstCtrl.text.trim()} ${_lastCtrl.text.trim()}',
         'nationalId'   : _natIdCtrl.text.trim(),
-        'phone'        : _phoneCtrl.text.trim(),   // stored as entered
+        'phone'        : _phoneCtrl.text.trim(),
         'email'        : _emailCtrl.text.trim(),
         'emailVerified': true,
         'createdAt'    : FieldValue.serverTimestamp(),
@@ -228,7 +217,7 @@ class _RegisterScreenState extends State<RegisterScreen>
             MaterialPageRoute(builder: (_) => const LoginScreen()));
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Account created! Please sign in.'),
-            backgroundColor: Color(0xFF0A8C7C)));
+            backgroundColor: AppColors.primaryTeal));
       }
     } catch (_) {
       if (mounted) setState(() { _loading = false; _errorMsg = 'An error occurred. Please try again.'; });
@@ -245,9 +234,6 @@ class _RegisterScreenState extends State<RegisterScreen>
     });
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // BUILD
-  // ─────────────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -290,6 +276,7 @@ class _RegisterScreenState extends State<RegisterScreen>
     GestureDetector(
       onTap: () {
         if (_step > 1) {
+          _pollingTimer?.cancel();
           setState(() { _step--; _errorMsg = null; });
           _ac.forward(from: 0);
         } else {
@@ -311,19 +298,15 @@ class _RegisterScreenState extends State<RegisterScreen>
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700,
               color: _K.textDark, letterSpacing: -0.4)),
       Text(
-        _step == 1
-            ? 'Personal details & password'
-            : 'Verify your email address',
+        _step == 1 ? 'Personal details & password' : 'Verify your email address',
         style: const TextStyle(fontSize: 13, color: _K.textMid),
       ),
     ]),
   ]);
 
-  // ── Step 1: personal details ──────────────────────────────────────────────
   Widget _buildStep1() => Form(
     key: _step1Key,
     child: Column(children: [
-      // Names
       Row(children: [
         Expanded(child: _LabeledField(
           ctrl: _firstCtrl, label: 'First Name', hint: 'Ahmad',
@@ -356,7 +339,6 @@ class _RegisterScreenState extends State<RegisterScreen>
       ]),
       const SizedBox(height: 16),
 
-      // National ID
       _LabeledField(
         ctrl: _natIdCtrl, label: 'National ID / Iqama', hint: '1234567890',
         keyboard: TextInputType.number, maxLen: 10,
@@ -369,13 +351,9 @@ class _RegisterScreenState extends State<RegisterScreen>
       ),
       const SizedBox(height: 16),
 
-      // ── Phone number (no OTP, just stored) ────────────────────────────────
       _LabeledField(
-        ctrl: _phoneCtrl,
-        label: 'Phone Number',
-        hint: '05xxxxxxxx',
-        keyboard: TextInputType.phone,
-        maxLen: 10,                                     // max 10 digits
+        ctrl: _phoneCtrl, label: 'Phone Number', hint: '05xxxxxxxx',
+        keyboard: TextInputType.phone, maxLen: 10,
         inputFormatters: [FilteringTextInputFormatter.digitsOnly],
         validator: (v) {
           if (v == null || v.isEmpty) return 'Required';
@@ -385,7 +363,6 @@ class _RegisterScreenState extends State<RegisterScreen>
       ),
       const SizedBox(height: 16),
 
-      // Email with availability check
       _LabeledField(
         ctrl: _emailCtrl, label: 'Email Address', hint: 'example@qlife.com',
         keyboard: TextInputType.emailAddress,
@@ -440,9 +417,12 @@ class _RegisterScreenState extends State<RegisterScreen>
           obscure: _obscurePass,
           onToggle: () => setState(() => _obscurePass = !_obscurePass),
           onChanged: _checkPass),
-      const SizedBox(height: 10),
-      _PassRequirements(hasLen: _hasLen, hasUpper: _hasUpper,
-          hasLower: _hasLower, hasNum: _hasNum, hasSpec: _hasSpec),
+
+      if (_passStarted) ...[
+        const SizedBox(height: 10),
+        _PassRequirements(hasLen: _hasLen, hasUpper: _hasUpper,
+            hasLower: _hasLower, hasNum: _hasNum, hasSpec: _hasSpec),
+      ],
       const SizedBox(height: 16),
 
       _LabeledPasswordField(
@@ -451,20 +431,15 @@ class _RegisterScreenState extends State<RegisterScreen>
           onToggle: () => setState(() => _obscureConf = !_obscureConf)),
       const SizedBox(height: 24),
 
-      // Terms checkbox
       GestureDetector(
         onTap: () => setState(() => _termsAccepted = !_termsAccepted),
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: _termsAccepted
-                ? const Color(0xFFE8F5F3)
-                : const Color(0xFFF9FAFB),
+            color: _termsAccepted ? _K.accentFill : AppColors.gray100,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-                color: _termsAccepted
-                    ? const Color(0xFF0A8C7C)
-                    : const Color(0xFFDEE8E6),
+                color: _termsAccepted ? _K.accent : _K.border,
                 width: _termsAccepted ? 2 : 1),
           ),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -472,14 +447,10 @@ class _RegisterScreenState extends State<RegisterScreen>
               duration: const Duration(milliseconds: 200),
               width: 22, height: 22,
               decoration: BoxDecoration(
-                color: _termsAccepted
-                    ? const Color(0xFF0A8C7C)
-                    : Colors.transparent,
+                color: _termsAccepted ? _K.accent : Colors.transparent,
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
-                    color: _termsAccepted
-                        ? const Color(0xFF0A8C7C)
-                        : const Color(0xFF9BB8B4),
+                    color: _termsAccepted ? _K.accent : _K.textLight,
                     width: 2),
               ),
               child: _termsAccepted
@@ -488,27 +459,27 @@ class _RegisterScreenState extends State<RegisterScreen>
             ),
             const SizedBox(width: 12),
             Expanded(child: RichText(text: TextSpan(
-              style: const TextStyle(fontSize: 13, color: Color(0xFF4D6D69), height: 1.5),
+              style: TextStyle(fontSize: 13, color: AppColors.textGray, height: 1.5),
               children: [
                 const TextSpan(text: 'I have read and agree to the '),
                 WidgetSpan(child: GestureDetector(
                   onTap: () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
                   child: const Text('Privacy Policy',
-                      style: TextStyle(fontSize: 13, color: Color(0xFF0A8C7C),
+                      style: TextStyle(fontSize: 13, color: _K.accent,
                           fontWeight: FontWeight.w700,
                           decoration: TextDecoration.underline,
-                          decorationColor: Color(0xFF0A8C7C))),
+                          decorationColor: _K.accent)),
                 )),
                 const TextSpan(text: ' and '),
                 WidgetSpan(child: GestureDetector(
                   onTap: () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen())),
                   child: const Text('Terms of Service',
-                      style: TextStyle(fontSize: 13, color: Color(0xFF0A8C7C),
+                      style: TextStyle(fontSize: 13, color: _K.accent,
                           fontWeight: FontWeight.w700,
                           decoration: TextDecoration.underline,
-                          decorationColor: Color(0xFF0A8C7C))),
+                          decorationColor: _K.accent)),
                 )),
                 const TextSpan(text: ' of QLife.'),
               ],
@@ -527,11 +498,10 @@ class _RegisterScreenState extends State<RegisterScreen>
     ]),
   );
 
-  // ── Step 2: email verification waiting screen ─────────────────────────────
+  // ── Step 2: polling تلقائي ────────────────────────────────────────────────
   Widget _buildStep2() => Column(children: [
-    // Info card
     Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
           color: _K.white,
           borderRadius: BorderRadius.circular(14),
@@ -540,69 +510,115 @@ class _RegisterScreenState extends State<RegisterScreen>
               color: Colors.black.withOpacity(0.04),
               blurRadius: 8, offset: const Offset(0, 2))]),
       child: Column(children: [
-        const Icon(Icons.mark_email_unread_rounded, size: 48, color: _K.accent),
-        const SizedBox(height: 14),
-        const Text('Check your inbox',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _K.textDark)),
+
+        // ── أيقونة تتغير بناءً على الحالة ───────────────────────────────
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 400),
+          child: _verified
+              ? const Icon(Icons.check_circle_rounded,
+                  key: ValueKey('done'), size: 56, color: _K.successColor)
+              : const Icon(Icons.mark_email_unread_rounded,
+                  key: ValueKey('waiting'), size: 56, color: _K.accent),
+        ),
+        const SizedBox(height: 16),
+
+        // ── عنوان يتغير ──────────────────────────────────────────────────
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 300),
+          child: Text(
+            _verified ? 'Email Verified!' : 'Check your inbox',
+            key: ValueKey(_verified),
+            style: const TextStyle(
+                fontSize: 17, fontWeight: FontWeight.w700, color: _K.textDark),
+          ),
+        ),
         const SizedBox(height: 8),
+
         Text(
           'We sent a verification link to\n${_emailCtrl.text.trim()}',
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 13, color: _K.textMid, height: 1.5),
         ),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-              color: _K.accentFill,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _K.accentBorder)),
-          child: const Text(
-            'Click the link in the email, then tap "I\'ve Verified" below.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: _K.textMid, height: 1.4),
-          ),
+        const SizedBox(height: 16),
+
+        // ── Waiting indicator أو success ─────────────────────────────────
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 400),
+          child: _verified
+              ? Container(
+                  key: const ValueKey('success_banner'),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                      color: _K.successBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: _K.successBorder)),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.check_rounded, size: 14, color: _K.successColor),
+                      SizedBox(width: 6),
+                      Text('Verified! Redirecting you...',
+                          style: TextStyle(fontSize: 12, color: _K.successColor,
+                              fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                )
+              : Container(
+                  key: const ValueKey('waiting_banner'),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                      color: _K.accentFill,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: _K.accentBorder)),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 12, height: 12,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 1.5,
+                            color: _K.accent),
+                      ),
+                      const SizedBox(width: 8),
+                      const Text('Waiting for verification...',
+                          style: TextStyle(fontSize: 12, color: _K.textMid)),
+                    ],
+                  ),
+                ),
         ),
       ]),
     ),
     const SizedBox(height: 24),
 
-    _PrimaryBtn(
-      label: "I've Verified my Email",
-      loading: _loading,
-      onTap: _confirmVerification,
-      icon: Icons.verified_rounded,
-    ),
-    const SizedBox(height: 16),
-
-    // Resend
-    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      const Text("Didn't receive it?  ",
-          style: TextStyle(fontSize: 13, color: _K.textMid)),
-      if (_countdown > 0)
-        Text('Resend in ${_countdown}s',
-            style: const TextStyle(fontSize: 13, color: _K.textLight, fontWeight: FontWeight.w600))
-      else
-        GestureDetector(
-          onTap: () => _sendEmailOtp(resend: true),
-          child: const Text('Resend email',
-              style: TextStyle(fontSize: 13, color: _K.accent,
-                  fontWeight: FontWeight.w700,
-                  decoration: TextDecoration.underline,
-                  decorationColor: _K.accent)),
-        ),
-    ]),
+    // ── Resend ────────────────────────────────────────────────────────────
+    if (!_verified)
+      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        const Text("Didn't receive it?  ",
+            style: TextStyle(fontSize: 13, color: _K.textMid)),
+        if (_countdown > 0)
+          Text('Resend in ${_countdown}s',
+              style: const TextStyle(fontSize: 13, color: _K.textLight,
+                  fontWeight: FontWeight.w600))
+        else
+          GestureDetector(
+            onTap: () => _sendEmailOtp(resend: true),
+            child: const Text('Resend email',
+                style: TextStyle(fontSize: 13, color: _K.accent,
+                    fontWeight: FontWeight.w700,
+                    decoration: TextDecoration.underline,
+                    decorationColor: _K.accent)),
+          ),
+      ]),
   ]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SHARED WIDGETS  (unchanged from original)
+// SHARED WIDGETS
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _StepBar extends StatelessWidget {
   final int step;
   const _StepBar({required this.step});
-  // Only 2 steps now
   static const _labels = ['Details', 'Verify Email'];
 
   @override

@@ -87,6 +87,8 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
       builder: (context) {
         bool isSending = false;
+        String modalError = '';   // ← error يظهر داخل الـ BottomSheet
+        bool isSuccess = false;   // ← لما يتبعت بنجاح
 
         return StatefulBuilder(
           builder: (context, setModalState) => Padding(
@@ -112,7 +114,57 @@ class _LoginScreenState extends State<LoginScreen> {
                     'Enter your email and we\'ll send you a reset link',
                     style: TextStyle(fontSize: 14, color: AppColors.textGray),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
+
+                  // ── Error banner (داخل البوب آب) ────────────────────────
+                  if (modalError.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        border: Border.all(color: const Color(0xFFFCA5A5)),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(children: [
+                        const Icon(Icons.error_outline_rounded,
+                            color: Color(0xFFDC2626), size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(modalError,
+                              style: const TextStyle(
+                                  fontSize: 13, color: Color(0xFFDC2626))),
+                        ),
+                      ]),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+
+                  // ── Success banner ───────────────────────────────────────
+                  if (isSuccess) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(children: [
+                        const Icon(Icons.check_circle_outline_rounded,
+                            color: Color(0xFF16A34A), size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Reset link sent to ${resetEmailController.text.trim()}',
+                            style: const TextStyle(
+                                fontSize: 13, color: Color(0xFF16A34A)),
+                          ),
+                        ),
+                      ]),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+
+                  // ── Email field ──────────────────────────────────────────
                   Container(
                     height: 48,
                     decoration: BoxDecoration(
@@ -124,6 +176,11 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: TextField(
                       controller: resetEmailController,
                       keyboardType: TextInputType.emailAddress,
+                      onChanged: (_) {
+                        if (modalError.isNotEmpty) {
+                          setModalState(() => modalError = '');
+                        }
+                      },
                       decoration: const InputDecoration(
                         border: InputBorder.none,
                         hintText: 'example@qlife.com',
@@ -132,7 +189,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       style: const TextStyle(fontSize: 16),
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
+
+                  // ── Buttons ──────────────────────────────────────────────
                   Row(
                     children: [
                       Expanded(
@@ -154,36 +213,44 @@ class _LoginScreenState extends State<LoginScreen> {
                               ? null
                               : () async {
                                   final email = resetEmailController.text.trim();
-                                  if (email.isEmpty) return;
+                                  if (email.isEmpty) {
+                                    setModalState(() => modalError = 'Please enter your email');
+                                    return;
+                                  }
 
-                                  setModalState(() => isSending = true);
+                                  setModalState(() {
+                                    isSending = true;
+                                    modalError = '';
+                                    isSuccess = false;
+                                  });
 
                                   try {
                                     await FirebaseAuth.instance
                                         .sendPasswordResetEmail(email: email);
 
-                                    if (context.mounted) {
-                                      Navigator.pop(context);
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Reset link sent! Check your email'),
-                                          backgroundColor: Color(0xFF27AE60),
-                                        ),
-                                      );
-                                    }
+                                    setModalState(() {
+                                      isSending = false;
+                                      isSuccess = true;
+                                    });
                                   } on FirebaseAuthException catch (e) {
-                                    setModalState(() => isSending = false);
-                                    String msg = 'Something went wrong';
-                                    if (e.code == 'user-not-found') {
-                                      msg = 'No account found with this email';
-                                    } else if (e.code == 'invalid-email') {
-                                      msg = 'Invalid email address';
+                                    String msg;
+                                    switch (e.code) {
+                                      case 'user-not-found':
+                                        msg = 'No account found with this email';
+                                        break;
+                                      case 'invalid-email':
+                                        msg = 'Invalid email address';
+                                        break;
+                                      case 'invalid-credential':
+                                        msg = 'No account found with this email';
+                                        break;
+                                      default:
+                                        msg = 'Something went wrong. Please try again';
                                     }
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text(msg)),
-                                      );
-                                    }
+                                    setModalState(() {
+                                      isSending = false;
+                                      modalError = msg;
+                                    });
                                   }
                                 },
                           style: ElevatedButton.styleFrom(
@@ -271,7 +338,8 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                               child: Text(
                                 _errorMessage,
-                                style: const TextStyle(color: Color(0xFFDC2626), fontSize: 14),
+                                style: const TextStyle(
+                                    color: Color(0xFFDC2626), fontSize: 14),
                               ),
                             ),
                           const Text('Email Address',
@@ -290,7 +358,8 @@ class _LoginScreenState extends State<LoginScreen> {
                               decoration: const InputDecoration(
                                 border: InputBorder.none,
                                 hintText: 'example@qlife.com',
-                                hintStyle: TextStyle(fontSize: 16, color: AppColors.textGray),
+                                hintStyle: TextStyle(
+                                    fontSize: 16, color: AppColors.textGray),
                                 counterText: '',
                               ),
                               style: const TextStyle(fontSize: 16),
@@ -318,15 +387,19 @@ class _LoginScreenState extends State<LoginScreen> {
                                     decoration: const InputDecoration(
                                       border: InputBorder.none,
                                       hintText: '••••••••',
-                                      hintStyle: TextStyle(fontSize: 16, color: AppColors.textGray),
+                                      hintStyle: TextStyle(
+                                          fontSize: 16, color: AppColors.textGray),
                                     ),
                                     style: const TextStyle(fontSize: 16),
                                   ),
                                 ),
                                 GestureDetector(
-                                  onTap: () => setState(() => _obscurePassword = !_obscurePassword),
+                                  onTap: () => setState(
+                                      () => _obscurePassword = !_obscurePassword),
                                   child: Icon(
-                                    _obscurePassword ? Icons.visibility_off : Icons.visibility,
+                                    _obscurePassword
+                                        ? Icons.visibility_off
+                                        : Icons.visibility,
                                     size: 20,
                                     color: AppColors.gray400,
                                   ),
@@ -364,9 +437,12 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               child: _isLoading
-                                  ? const CircularProgressIndicator(color: Colors.white)
+                                  ? const CircularProgressIndicator(
+                                      color: Colors.white)
                                   : const Text('Log In',
-                                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                                      style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600)),
                             ),
                           ),
                           const SizedBox(height: 16),
@@ -374,11 +450,13 @@ class _LoginScreenState extends State<LoginScreen> {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               const Text("Don't have an account? ",
-                                  style: TextStyle(fontSize: 14, color: AppColors.textGray)),
+                                  style: TextStyle(
+                                      fontSize: 14, color: AppColors.textGray)),
                               GestureDetector(
                                 onTap: () => Navigator.push(
                                   context,
-                                  MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                                  MaterialPageRoute(
+                                      builder: (_) => const RegisterScreen()),
                                 ),
                                 child: const Text(
                                   'Register Now',
